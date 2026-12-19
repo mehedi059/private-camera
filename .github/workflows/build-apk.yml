@@ -124,65 +124,86 @@ jobs:
         run: flutter pub get
 
       # Fix compileSdk
-      - name: Force compileSdk 36
+      
+      - name: Force compileSdk 36 for app and plugins
         shell: bash
         run: |
           python3 - <<'PY'
+          import os
           import pathlib
           import re
 
           roots = [
               pathlib.Path("android"),
-              pathlib.Path.home() / ".pub-cache"
+              pathlib.Path.home() / ".pub-cache",
+              pathlib.Path(os.environ.get("PUB_CACHE", "/nonexistent")),
           ]
 
-          changed = []
+          changed = set()
 
           for root in roots:
               if not root.exists():
                   continue
 
-              for path in root.rglob("*"):
-                  if path.name not in (
-                      "build.gradle",
-                      "build.gradle.kts"
-                  ):
-                      continue
+              for current, dirs, files in os.walk(root, followlinks=True):
+                  dirs[:] = [
+                      d for d in dirs
+                      if d not in {".git", "build"}
+                  ]
 
-                  try:
-                      content = path.read_text()
-                      updated = content.replace(
-                          "flutter.compileSdkVersion", "36"
-                      )
+                  for filename in files:
+                      if filename not in (
+                          "build.gradle",
+                          "build.gradle.kts"
+                      ):
+                          continue
 
-                      updated = re.sub(
-                          r'compileSdk\s*=\s*\d+',
-                          'compileSdk = 36',
-                          updated
-                      )
+                      path = pathlib.Path(current) / filename
 
-                      updated = re.sub(
-                          r'compileSdkVersion\s*=?\s*\d+',
-                          'compileSdkVersion 36',
-                          updated
-                      )
+                      try:
+                          original = path.read_text()
+                          updated = original
 
-                      if updated != content:
-                          path.write_text(updated)
-                          changed.append(str(path))
+                          updated = updated.replace(
+                              "flutter.compileSdkVersion", "36"
+                          )
 
-                  except (OSError, UnicodeDecodeError):
-                      pass
+                          updated = re.sub(
+                              r'compileSdkVersion\s*=?\s*\d+',
+                              'compileSdkVersion 36',
+                              updated
+                          )
 
-          print("Updated compileSdk files:")
-          for item in changed:
+                          updated = re.sub(
+                              r'compileSdk\s*=\s*\d+',
+                              'compileSdk = 36',
+                              updated
+                          )
+
+                          if updated != original:
+                              path.write_text(updated)
+                              changed.add(str(path))
+
+                      except (OSError, UnicodeDecodeError):
+                          pass
+
+          print("Modified Gradle files:")
+          for item in sorted(changed):
               print(item)
+
+          print("Total modified:", len(changed))
           PY
 
-      - name: Verify Android SDK
+      - name: Verify file_picker compileSdk
+        shell: bash
         run: |
-          ls "$ANDROID_HOME/platforms/android-36"
-          grep -n "compileSdk" android/app/build.gradle* || true
+          echo "Checking file_picker Gradle configuration..."
+
+          find -L "$HOME/.pub-cache" android \
+            -path '*file_picker*' \
+            \( -name 'build.gradle' -o -name 'build.gradle.kts' \) \
+            -print -exec grep -n 'compileSdk' {} \; || true
+
 
       # Analyze
       - name: Flutter Analyze
