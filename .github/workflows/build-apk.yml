@@ -4,9 +4,7 @@ name: Build Private Camera APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -15,69 +13,78 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Java
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # 3. Setup Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 4. Install Android SDK 36
-      - name: Setup Android SDK 36
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android API 36
+      # Android SDK - use preinstalled runner SDK
+      - name: Install Android SDK 36
+        shell: bash
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-36"
-          sdkmanager "build-tools;36.0.0"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-      # 5. Extract project ZIP
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+              -name sdkmanager -type f | head -n 1)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      # Extract ZIP
       - name: Extract project ZIP
         shell: bash
         run: |
           ZIP_FILE="private-camera-settings-storage-fix.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Project ZIP not found: $ZIP_FILE"
-            echo "ZIP files in repository:"
+            echo "Project ZIP not found!"
             find . -maxdepth 2 -name "*.zip"
             exit 1
           fi
 
           mkdir -p /tmp/private-camera-source
-
           unzip -o "$ZIP_FILE" -d /tmp/private-camera-source
 
           PUBSPEC=$(find /tmp/private-camera-source \
             -name pubspec.yaml -print -quit)
 
           if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: pubspec.yaml not found inside ZIP"
+            echo "pubspec.yaml missing inside ZIP"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PUBSPEC")
-
           cp -a "$PROJECT_DIR"/. .
 
           test -f pubspec.yaml
 
-          echo "Project extracted successfully."
-
-      # 6. Generate Android platform files
+      # Generate Android files
       - name: Generate Android platform files
         shell: bash
         run: |
@@ -90,11 +97,9 @@ jobs:
             /tmp/android-bootstrap
 
           mkdir -p android
-
           cp -a /tmp/android-bootstrap/android/. android/
 
           MANIFEST="android_overrides/app/src/main/AndroidManifest.xml"
-
           ACTIVITY="android_overrides/app/src/main/kotlin/com/example/private_camera/MainActivity.kt"
 
           test -f "$MANIFEST"
@@ -107,22 +112,19 @@ jobs:
           cp "$ACTIVITY" \
             android/app/src/main/kotlin/com/example/private_camera/MainActivity.kt
 
-          # Copy custom launcher icon
           ICON="android_overrides/app/src/main/res/drawable/private_camera_icon.png"
 
           if [ -f "$ICON" ]; then
             mkdir -p android/app/src/main/res/drawable
             cp "$ICON" android/app/src/main/res/drawable/
-          else
-            echo "WARNING: Custom app icon not found."
           fi
 
-      # 7. Install Flutter dependencies
-      - name: Install dependencies
+      # Dependencies
+      - name: Install Flutter dependencies
         run: flutter pub get
 
-      # 8. Fix compileSdk in app and Flutter plugins
-      - name: Force Android compileSdk 36
+      # Fix compileSdk
+      - name: Force compileSdk 36
         shell: bash
         run: |
           python3 - <<'PY'
@@ -149,32 +151,19 @@ jobs:
 
                   try:
                       content = path.read_text()
-
-                      updated = content
-
-                      # Flutter SDK compileSdk references
-                      updated = updated.replace(
-                          "flutter.compileSdkVersion",
-                          "36"
+                      updated = content.replace(
+                          "flutter.compileSdkVersion", "36"
                       )
 
-                      # Kotlin DSL
                       updated = re.sub(
                           r'compileSdk\s*=\s*\d+',
                           'compileSdk = 36',
                           updated
                       )
 
-                      # Groovy DSL
                       updated = re.sub(
-                          r'compileSdkVersion\s+\d+',
+                          r'compileSdkVersion\s*=?\s*\d+',
                           'compileSdkVersion 36',
-                          updated
-                      )
-
-                      updated = re.sub(
-                          r'compileSdkVersion\s*=\s*\d+',
-                          'compileSdkVersion = 36',
                           updated
                       )
 
@@ -182,35 +171,29 @@ jobs:
                           path.write_text(updated)
                           changed.append(str(path))
 
-                  except (UnicodeDecodeError, OSError):
+                  except (OSError, UnicodeDecodeError):
                       pass
 
-          print("Updated compileSdk in:")
+          print("Updated compileSdk files:")
           for item in changed:
               print(item)
-
-          print("compileSdk 36 patch completed.")
           PY
 
-      # 9. Verify Android configuration
-      - name: Verify compileSdk configuration
+      - name: Verify Android SDK
         run: |
-          echo "Application Gradle configuration:"
+          ls "$ANDROID_HOME/platforms/android-36"
           grep -n "compileSdk" android/app/build.gradle* || true
 
-          echo "Android SDK:"
-          sdkmanager --list_installed | grep "platforms;android-36" || true
-
-      # 10. Flutter Analyze
-      - name: Analyze Flutter project
+      # Analyze
+      - name: Flutter Analyze
         run: flutter analyze
 
-      # 11. Build Release APK
+      # Build
       - name: Build Release APK
         run: flutter build apk --release
 
-      # 12. Upload APK
-      - name: Upload APK Artifact
+      # Upload
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: private-camera-release-apk
