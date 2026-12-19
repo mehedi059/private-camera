@@ -122,6 +122,79 @@ jobs:
       # Dependencies
       - name: Install Flutter dependencies
         run: flutter pub get
+        
+      - name: Fix Android plugin compileSdk
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+
+          targets = set()
+
+          # Flutter plugin list থেকে আসল path বের করা
+          config = pathlib.Path(".flutter-plugins-dependencies")
+          if config.exists():
+              data = json.loads(config.read_text())
+              for plugin in data.get("plugins", {}).get("android", []):
+                  plugin_path = pathlib.Path(plugin["path"])
+                  targets.add(plugin_path / "android" / "build.gradle")
+                  targets.add(plugin_path / "android" / "build.gradle.kts")
+
+          # Android plugin symlinks থেকেও path নেওয়া
+          links = pathlib.Path("android/.plugin_symlinks")
+          if links.exists():
+              for link in links.iterdir():
+                  plugin_path = link.resolve()
+                  targets.add(plugin_path / "android" / "build.gradle")
+                  targets.add(plugin_path / "android" / "build.gradle.kts")
+
+          # App Gradle ফাইল
+          targets.add(pathlib.Path("android/app/build.gradle"))
+          targets.add(pathlib.Path("android/app/build.gradle.kts"))
+
+          changed = []
+          for path in targets:
+              if not path.is_file():
+                  continue
+
+              original = path.read_text()
+              updated = original
+
+              if path.suffix == ".kts":
+                  updated = re.sub(
+                      r'(?m)^(\s*)compileSdk(?:Version)?\s*(?:=\s*)?.*$',
+                      r'\1compileSdk = 36',
+                      updated
+                  )
+              else:
+                  updated = re.sub(
+                      r'(?m)^(\s*)compileSdk(?:Version)?\s*(?:=\s*)?.*$',
+                      r'\1compileSdkVersion 36',
+                      updated
+                  )
+
+              if updated != original:
+                  path.write_text(updated)
+                  changed.append(str(path))
+
+          print("Updated Gradle files:")
+          for item in sorted(changed):
+              print(item)
+
+          print("Total updated:", len(changed))
+          PY
+
+      - name: Verify plugin compileSdk
+        shell: bash
+        run: |
+          echo "Checking plugin Gradle files..."
+          find -L "$HOME/.pub-cache" \
+            \( -path '*file_picker*/android/build.gradle*' \
+            -o -path '*flutter_plugin_android_lifecycle*/android/build.gradle*' \) \
+            -type f -print -exec grep -n 'compileSdk' {} \; || true
+
 
       # Fix compileSdk
       
